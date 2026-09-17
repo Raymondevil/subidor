@@ -48,12 +48,12 @@
       <input type="checkbox" id="remember" style="width:auto"> Recordar en este teléfono
     </label>
     <div id="drop">📁 Toca para elegir fotos o videos</div>
-    <input type="file" id="file" accept="image/*,video/*,.heic,.heif" style="display:none">
+    <input type="file" id="file" accept="image/*,video/*,.heic,.heif" multiple style="display:none">
 
     <div id="overwrite-box" class="overwrite-box">
       <span id="overwrite-msg">⚠️ Este archivo ya existe en el servidor.</span>
       <label class="checkbox-row" style="margin-top:0.4rem; color:#ffd982; cursor:pointer;">
-        <input type="checkbox" id="overwrite" style="width:auto"> Reemplazar / sobrescribir archivo
+        <input type="checkbox" id="overwrite" style="width:auto"> Reemplazar / sobrescribir los archivos que ya existan
       </label>
     </div>
 
@@ -79,7 +79,8 @@ const overwriteInput = document.getElementById('overwrite');
 const cancelBtn = document.getElementById('cancel-btn');
 
 const CHUNK_SIZE = 10 * 1024 * 1024; // 10 MB por fragmento (óptimo para red móvil y Cloudflare)
-let selectedFile = null;
+let selectedFiles = [];
+let currentFileIndex = 0;
 let fileAlreadyExists = false;
 let isUploading = false;
 let isCancelled = false;
@@ -122,10 +123,10 @@ drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', e => {
   e.preventDefault();
   drop.classList.remove('over');
-  if (!isUploading && e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]);
+  if (!isUploading && e.dataTransfer.files.length) setFiles(e.dataTransfer.files);
 });
 fileInput.addEventListener('change', () => {
-  if (fileInput.files.length) setFile(fileInput.files[0]);
+  if (fileInput.files.length) setFiles(fileInput.files);
 });
 
 async function checkExistence(file) {
@@ -156,74 +157,38 @@ async function fetchUploadStatus(uploadId) {
   return null;
 }
 
-async function updateFileStatus() {
-  if (!selectedFile || isUploading) return;
-
-  fileAlreadyExists = false;
-  overwriteBox.style.display = 'none';
-  overwriteInput.checked = false;
-  btn.className = '';
-
-  if (tokenInput.value) {
-    statusEl.textContent = 'Comprobando en el servidor...';
-    statusEl.style.color = '#aaa';
-
-    // 1. Comprobar si el archivo final ya existe
-    const info = await checkExistence(selectedFile);
-    if (info && info.exists) {
-      fileAlreadyExists = true;
-      overwriteBox.style.display = 'block';
-      overwriteMsg.textContent = `⚠️ "${info.filename}" ya existe en el servidor (${formatBytes(info.size)}).`;
-      statusEl.textContent = 'El archivo ya fue subido anteriormente.';
-      statusEl.style.color = '#f5c066';
-      btn.disabled = true;
-      btn.textContent = 'Ya existe en el servidor';
-      return;
-    }
-
-    // 2. Comprobar si hay fragmentos previos para reanudar
-    currentUploadId = getUploadId(selectedFile);
-    const chunkStatus = await fetchUploadStatus(currentUploadId);
-    if (chunkStatus && chunkStatus.uploadedChunks && chunkStatus.uploadedChunks.length > 0) {
-      const totalChunks = Math.ceil(selectedFile.size / CHUNK_SIZE);
-      const uploadedCount = chunkStatus.uploadedChunks.length;
-      const pct = Math.min(99, Math.round((uploadedCount / totalChunks) * 100));
-      bar.style.display = 'block';
-      bar.value = pct;
-      statusEl.textContent = `ℹ️ Se detectó una subida previa (${pct}%). Continuará donde se quedó.`;
-      statusEl.style.color = '#7ec8ff';
-      btn.disabled = false;
-      btn.textContent = `Reanudar subida (${pct}%)`;
-      return;
-    }
-  }
-
-  statusEl.textContent = '';
-  btn.disabled = false;
-  btn.textContent = 'Subir';
+function selectedSummary() {
+  const total = selectedFiles.reduce((sum, file) => sum + file.size, 0);
+  return selectedFiles.length === 1
+    ? `Seleccionado: ${selectedFiles[0].name} (${formatBytes(total)})`
+    : `${selectedFiles.length} archivos seleccionados (${formatBytes(total)})`;
 }
 
-async function setFile(file) {
-  selectedFile = file;
-  currentUploadId = getUploadId(file);
-  drop.textContent = `Seleccionado: ${file.name} (${formatBytes(file.size)})`;
+function setFiles(files) {
+  selectedFiles = Array.from(files);
+  currentFileIndex = 0;
+  currentUploadId = null;
+  drop.textContent = selectedSummary();
   cancelBtn.style.display = 'block';
   cancelBtn.className = '';
   cancelBtn.textContent = 'Cancelar';
-  await updateFileStatus();
+  overwriteBox.style.display = 'none';
+  overwriteInput.checked = false;
+  btn.disabled = false;
+  btn.className = '';
+  btn.textContent = selectedFiles.length === 1 ? 'Subir' : `Subir ${selectedFiles.length} archivos`;
+  statusEl.textContent = '';
 }
 
 tokenInput.addEventListener('input', () => {
-  if (selectedFile && !fileAlreadyExists && !isUploading) {
-    updateFileStatus();
-  }
+  if (selectedFiles.length && !isUploading) btn.disabled = false;
 });
 
 overwriteInput.addEventListener('change', () => {
   if (overwriteInput.checked) {
     btn.disabled = false;
     btn.className = 'warning';
-    btn.textContent = 'Sobrescribir archivo';
+    btn.textContent = selectedFiles.length > 1 ? 'Sobrescribir archivos existentes' : 'Sobrescribir archivo';
   } else {
     btn.disabled = true;
     btn.className = '';
@@ -232,7 +197,8 @@ overwriteInput.addEventListener('change', () => {
 });
 
 function resetUploader(keepStatus = false) {
-  selectedFile = null;
+  selectedFiles = [];
+  currentFileIndex = 0;
   fileAlreadyExists = false;
   isUploading = false;
   isCancelled = false;
@@ -327,7 +293,7 @@ function uploadChunkWithProgress({ chunkBlob, chunkIndex, totalChunks, token, up
 }
 
 btn.addEventListener('click', async () => {
-  if (!selectedFile || isUploading) return;
+  if (!selectedFiles.length || isUploading) return;
   const token = tokenInput.value;
   if (!token) {
     statusEl.textContent = '✖ Debes ingresar la clave de acceso';
@@ -336,113 +302,83 @@ btn.addEventListener('click', async () => {
   }
   if (rememberBox.checked) localStorage.setItem('uploadToken', token);
 
-  // Verificación previa si no está activado sobrescribir
-  if (!overwriteInput.checked) {
-    statusEl.textContent = 'Verificando en el servidor...';
-    const check = await checkExistence(selectedFile);
-    if (check && check.exists) {
-      fileAlreadyExists = true;
-      overwriteBox.style.display = 'block';
-      overwriteMsg.textContent = `⚠️ "${check.filename}" ya existe en el servidor (${formatBytes(check.size)}).`;
-      statusEl.textContent = 'El archivo ya fue subido antes. No se subió para evitar duplicados.';
-      statusEl.style.color = '#f5c066';
-      btn.disabled = true;
-      btn.textContent = 'Ya existe en el servidor';
-      return;
-    }
-  }
-
   isUploading = true;
   isCancelled = false;
-  currentUploadId = getUploadId(selectedFile);
-
   btn.disabled = true;
   cancelBtn.style.display = 'block';
   cancelBtn.className = 'uploading';
   cancelBtn.textContent = 'Cancelar subida';
   bar.style.display = 'block';
 
-  const totalSize = selectedFile.size;
-  const totalChunks = Math.ceil(totalSize / CHUNK_SIZE);
+  const totalBatchSize = selectedFiles.reduce((sum, file) => sum + file.size, 0);
+  let completedBatchBytes = selectedFiles.slice(0, currentFileIndex).reduce((sum, file) => sum + file.size, 0);
+  let skipped = 0;
 
-  // Consultar qué fragmentos ya están en el servidor
-  let uploadedChunksSet = new Set();
-  const chunkStatus = await fetchUploadStatus(currentUploadId);
-  if (chunkStatus && chunkStatus.uploadedChunks) {
-    uploadedChunksSet = new Set(chunkStatus.uploadedChunks);
-  }
+  for (; currentFileIndex < selectedFiles.length && !isCancelled; currentFileIndex++) {
+    const file = selectedFiles[currentFileIndex];
+    currentUploadId = getUploadId(file);
+    if (!overwriteInput.checked) {
+      const check = await checkExistence(file);
+      if (check && check.exists) {
+        skipped++;
+        completedBatchBytes += file.size;
+        bar.value = Math.round((completedBatchBytes / totalBatchSize) * 100);
+        statusEl.textContent = `Omitido (ya existe): ${file.name}. Continuando...`;
+        statusEl.style.color = '#f5c066';
+        continue;
+      }
+    }
 
-  // Calcular bytes ya subidos
-  let totalBytesUploaded = 0;
-  for (let i = 0; i < totalChunks; i++) {
-    if (uploadedChunksSet.has(i)) {
-      const start = i * CHUNK_SIZE;
+    const totalSize = file.size;
+    const totalChunks = Math.ceil(totalSize / CHUNK_SIZE);
+    let uploadedChunksSet = new Set();
+    const chunkStatus = await fetchUploadStatus(currentUploadId);
+    if (chunkStatus && chunkStatus.uploadedChunks) uploadedChunksSet = new Set(chunkStatus.uploadedChunks);
+    let uploadedBytes = 0;
+    for (let i = 0; i < totalChunks; i++) {
+      if (uploadedChunksSet.has(i)) uploadedBytes += Math.min(CHUNK_SIZE, totalSize - i * CHUNK_SIZE);
+    }
+
+    for (let chunkIndex = 0; chunkIndex < totalChunks && !isCancelled; chunkIndex++) {
+      if (uploadedChunksSet.has(chunkIndex)) continue;
+      const start = chunkIndex * CHUNK_SIZE;
       const end = Math.min(start + CHUNK_SIZE, totalSize);
-      totalBytesUploaded += (end - start);
+      try {
+        await uploadChunkWithProgress({
+          chunkBlob: file.slice(start, end), chunkIndex, totalChunks, token, uploadId: currentUploadId,
+          filename: file.name, overwrite: overwriteInput.checked,
+          onProgress: loaded => {
+            const batchProgress = completedBatchBytes + uploadedBytes + loaded;
+            bar.value = Math.min(99, Math.round((batchProgress / totalBatchSize) * 100));
+            statusEl.textContent = `Subiendo ${currentFileIndex + 1}/${selectedFiles.length}: ${file.name} (parte ${chunkIndex + 1}/${totalChunks})`;
+            statusEl.style.color = '#eee';
+          }
+        });
+        uploadedBytes += end - start;
+      } catch (err) {
+        if (isCancelled) break;
+        console.error('Error subiendo fragmento:', err);
+        isUploading = false;
+        btn.disabled = false;
+        btn.className = '';
+        btn.textContent = 'Reanudar subida';
+        cancelBtn.className = '';
+        cancelBtn.textContent = 'Cancelar';
+        statusEl.textContent = `✖ Pausado en ${file.name}: ${err.message || 'Error de conexión'}. Puedes reanudar.`;
+        statusEl.style.color = '#ff5555';
+        return;
+      }
     }
-  }
-
-  const initialPercent = totalSize > 0 ? (totalBytesUploaded / totalSize) * 100 : 0;
-  bar.value = initialPercent;
-
-  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
     if (isCancelled) break;
-
-    const start = chunkIndex * CHUNK_SIZE;
-    const end = Math.min(start + CHUNK_SIZE, totalSize);
-    const chunkBlob = selectedFile.slice(start, end);
-    const chunkSize = end - start;
-
-    // Si este fragmento ya se subió previamente, saltarlo
-    if (uploadedChunksSet.has(chunkIndex)) {
-      continue;
-    }
-
-    try {
-      await uploadChunkWithProgress({
-        chunkBlob,
-        chunkIndex,
-        totalChunks,
-        token,
-        uploadId: currentUploadId,
-        filename: selectedFile.name,
-        overwrite: overwriteInput.checked,
-        onProgress: (loadedBytes) => {
-          const currentTotal = totalBytesUploaded + loadedBytes;
-          const pct = Math.min(99, Math.round((currentTotal / totalSize) * 100));
-          bar.value = pct;
-          statusEl.textContent = `Subiendo: ${pct}% (Parte ${chunkIndex + 1}/${totalChunks}) - ${formatBytes(currentTotal)} / ${formatBytes(totalSize)}`;
-          statusEl.style.color = '#eee';
-        }
-      });
-
-      totalBytesUploaded += chunkSize;
-      uploadedChunksSet.add(chunkIndex);
-      const pct = Math.min(99, Math.round((totalBytesUploaded / totalSize) * 100));
-      bar.value = pct;
-    } catch (err) {
-      if (isCancelled) break;
-
-      console.error('Error subiendo fragmento:', err);
-      isUploading = false;
-      btn.disabled = false;
-      btn.className = '';
-      btn.textContent = 'Reanudar subida';
-      cancelBtn.className = '';
-      cancelBtn.textContent = 'Cancelar';
-      statusEl.textContent = `✖ Pausado en parte ${chunkIndex + 1}: ${err.message || 'Error de conexión'}. Puedes reanudar.`;
-      statusEl.style.color = '#ff5555';
-      return;
-    }
+    completedBatchBytes += totalSize;
   }
 
   isUploading = false;
 
   if (isCancelled) {
-    const uploadedCount = uploadedChunksSet.size;
-    const pct = Math.round((uploadedCount / totalChunks) * 100);
+    const pct = Math.round((completedBatchBytes / totalBatchSize) * 100);
     bar.value = pct;
-    statusEl.textContent = `⏹ Subida pausada (${pct}% completado). Los fragmentos se guardaron para reanudar cuando quieras.`;
+    statusEl.textContent = `⏹ Subida pausada (${pct}% completado). Puedes reanudarla cuando quieras.`;
     statusEl.style.color = '#f5c066';
     btn.disabled = false;
     btn.className = '';
@@ -454,7 +390,7 @@ btn.addEventListener('click', async () => {
 
   // Todo completado exitosamente
   bar.value = 100;
-  statusEl.textContent = `✔ Subido y ensamblado correctamente: ${selectedFile.name}`;
+  statusEl.textContent = `✔ ${selectedFiles.length - skipped} archivo(s) subido(s) correctamente${skipped ? `; ${skipped} ya existía(n) y se omitió/omitieron.` : '.'}`;
   statusEl.style.color = '#44ff88';
   resetUploader(true);
 });
