@@ -1,3 +1,5 @@
 node_modules/
-uploads/
+uploads/*
+logs/
+package-lock.json
 *.mp4

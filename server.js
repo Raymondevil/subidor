@@ -2,11 +2,11 @@ const express = require('express');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-
 const app = express();
 const PORT = process.env.PORT || 5000;
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 app.use(express.static(path.join(__dirname, 'public')));
+require('dotenv').config();
 const UPLOAD_TOKEN = process.env.UPLOAD_TOKEN;
 if (!UPLOAD_TOKEN || UPLOAD_TOKEN === 'cambia-esta-clave') {
   throw new Error('Configura una clave segura en la variable de entorno UPLOAD_TOKEN antes de iniciar el servidor');
@@ -152,9 +152,9 @@ app.post('/upload-chunk', checkToken, (req, res) => {
   const allowOverwrite = req.header('x-overwrite') === 'true' || req.query.overwrite === 'true';
 
   if (!uploadId || uploadId.length > 128 || !/^[0-9]+$/.test(rawChunkIndex || '') ||
-      !/^[0-9]+$/.test(rawTotalChunks || '') || !Number.isSafeInteger(chunkIndex) ||
-      !Number.isSafeInteger(totalChunks) || !rawFilename || totalChunks < 1 ||
-      totalChunks > MAX_CHUNKS || chunkIndex < 0 || chunkIndex >= totalChunks) {
+    !/^[0-9]+$/.test(rawTotalChunks || '') || !Number.isSafeInteger(chunkIndex) ||
+    !Number.isSafeInteger(totalChunks) || !rawFilename || totalChunks < 1 ||
+    totalChunks > MAX_CHUNKS || chunkIndex < 0 || chunkIndex >= totalChunks) {
     return res.status(400).json({ error: 'Parámetros de fragmento incompletos o inválidos' });
   }
 
@@ -194,24 +194,24 @@ app.post('/upload-chunk', checkToken, (req, res) => {
       res.status(413).json({ error: 'El fragmento excede el tamaño máximo de 10 MB' });
       req.unpipe(writeStream);
       writeStream.destroy();
-      fs.rm(tempPath, { force: true }, () => {});
+      fs.rm(tempPath, { force: true }, () => { });
     }
   });
   req.on('aborted', () => {
     requestFailed = true;
     writeStream.destroy();
-    fs.rm(tempPath, { force: true }, () => {});
+    fs.rm(tempPath, { force: true }, () => { });
   });
   req.pipe(writeStream);
 
   writeStream.on('finish', async () => {
     if (requestFailed || !req.complete) {
-      fs.rm(tempPath, { force: true }, () => {});
+      fs.rm(tempPath, { force: true }, () => { });
       return;
     }
     try {
       if (receivedBytes === 0) {
-        fs.rm(tempPath, { force: true }, () => {});
+        fs.rm(tempPath, { force: true }, () => { });
         return res.status(400).json({ error: 'El fragmento está vacío' });
       }
       await fs.promises.rename(tempPath, chunkPath);
@@ -259,7 +259,7 @@ app.post('/upload-chunk', checkToken, (req, res) => {
   });
 
   writeStream.on('error', (err) => {
-    fs.rm(tempPath, { force: true }, () => {});
+    fs.rm(tempPath, { force: true }, () => { });
     if (res.headersSent) return;
     console.error('Error al guardar fragmento:', err);
     res.status(500).json({ error: 'Error al escribir fragmento en el servidor' });
