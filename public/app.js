@@ -1,71 +1,3 @@
-<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#4f8cff">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="manifest" href="/manifest.json">
-<link rel="apple-touch-icon" href="/icons/icon-192.png">
-<title>Subir fotos y videos</title>
-<style>
-  body { font-family: system-ui, sans-serif; background: #111; color: #eee; display: flex;
-         justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
-  .card { background: #1c1c1c; padding: 1.5rem; border-radius: 12px; width: 92%; max-width: 420px; }
-  h1 { font-size: 1.2rem; margin-top: 0; }
-  label { font-size: 0.85rem; color: #aaa; }
-  input[type=password] { width: 100%; padding: 0.7rem; margin: 0.4rem 0 0.3rem;
-         background: #2a2a2a; border: 1px solid #444; border-radius: 6px; color: #eee;
-         box-sizing: border-box; font-size: 1rem; }
-  .checkbox-row { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; color: #aaa; }
-  .remember { margin-bottom: 1.2rem; }
-  .overwrite-box { display: none; margin-bottom: 1rem; padding: 0.7rem; background: #2a2415;
-                   border: 1px solid #73510d; border-radius: 6px; color: #f5c066; font-size: 0.85rem; }
-  #drop { border: 2px dashed #444; border-radius: 10px; padding: 2.2rem 1rem; text-align: center;
-          margin-bottom: 1rem; color: #ddd; font-size: 1.05rem; -webkit-tap-highlight-color: transparent; }
-  #drop.over { border-color: #4f8cff; color: #fff; }
-  .actions { display: flex; gap: 0.6rem; }
-  .actions button { flex: 1; width: auto; }
-  button { width: 100%; padding: 0.9rem; background: #4f8cff; border: none; border-radius: 8px;
-         color: white; font-size: 1.05rem; cursor: pointer; }
-  button:disabled { background: #555; cursor: not-allowed; }
-  button.warning { background: #e07a1f; }
-  #cancel-btn { background: #333; color: #eee; border: 1px solid #444; }
-  #cancel-btn:hover { background: #444; }
-  #cancel-btn.uploading { background: #c62828; border-color: #b71c1c; color: #fff; }
-  #cancel-btn.uploading:hover { background: #d32f2f; }
-  progress { width: 100%; height: 1.2rem; margin-top: 1rem; }
-  #status { margin-top: 0.8rem; font-size: 0.9rem; min-height: 1.2rem; word-break: break-all; }
-</style>
-</head>
-<body>
-  <div class="card">
-    <h1>Subir fotos y videos al servidor</h1>
-    <label>Clave de acceso</label>
-    <input type="password" id="token" placeholder="Clave">
-    <label class="checkbox-row remember">
-      <input type="checkbox" id="remember" style="width:auto"> Recordar en este teléfono
-    </label>
-    <div id="drop">📁 Toca para elegir fotos o videos</div>
-    <input type="file" id="file" accept="image/*,video/*,.heic,.heif" multiple style="display:none">
-
-    <div id="overwrite-box" class="overwrite-box">
-      <span id="overwrite-msg">⚠️ Este archivo ya existe en el servidor.</span>
-      <label class="checkbox-row" style="margin-top:0.4rem; color:#ffd982; cursor:pointer;">
-        <input type="checkbox" id="overwrite" style="width:auto"> Reemplazar / sobrescribir los archivos que ya existan
-      </label>
-    </div>
-
-    <div class="actions">
-      <button id="btn" disabled>Subir</button>
-      <button id="cancel-btn" style="display:none;">Cancelar</button>
-    </div>
-    <progress id="bar" value="0" max="100" style="display:none"></progress>
-    <div id="status"></div>
-  </div>
-
-<script>
 const drop = document.getElementById('drop');
 const fileInput = document.getElementById('file');
 const btn = document.getElementById('btn');
@@ -82,6 +14,7 @@ const CHUNK_SIZE = 10 * 1024 * 1024; // 10 MB por fragmento (óptimo para red m�
 let selectedFiles = [];
 let currentFileIndex = 0;
 let fileAlreadyExists = false;
+let overwritePromptActive = false;
 let isUploading = false;
 let isCancelled = false;
 let activeXhr = null;
@@ -174,6 +107,7 @@ function setFiles(files) {
   cancelBtn.textContent = 'Cancelar';
   overwriteBox.style.display = 'none';
   overwriteInput.checked = false;
+  overwritePromptActive = false;
   btn.disabled = false;
   btn.className = '';
   btn.textContent = selectedFiles.length === 1 ? 'Subir' : `Subir ${selectedFiles.length} archivos`;
@@ -181,18 +115,18 @@ function setFiles(files) {
 }
 
 tokenInput.addEventListener('input', () => {
-  if (selectedFiles.length && !isUploading) btn.disabled = false;
+  if (selectedFiles.length && !isUploading && !overwritePromptActive) btn.disabled = false;
 });
 
 overwriteInput.addEventListener('change', () => {
-  if (overwriteInput.checked) {
+  if (overwriteInput.checked && overwritePromptActive) {
     btn.disabled = false;
     btn.className = 'warning';
     btn.textContent = selectedFiles.length > 1 ? 'Sobrescribir archivos existentes' : 'Sobrescribir archivo';
-  } else {
+  } else if (overwritePromptActive) {
     btn.disabled = true;
     btn.className = '';
-    btn.textContent = 'Ya existe en el servidor';
+    btn.textContent = 'Elige si deseas sobrescribir';
   }
 });
 
@@ -204,6 +138,7 @@ function resetUploader(keepStatus = false) {
   isCancelled = false;
   activeXhr = null;
   currentUploadId = null;
+  overwritePromptActive = false;
   fileInput.value = '';
   drop.textContent = '📁 Toca para elegir fotos o videos';
   overwriteBox.style.display = 'none';
@@ -235,7 +170,7 @@ cancelBtn.addEventListener('click', async () => {
           method: 'POST',
           headers: { 'x-upload-token': tokenInput.value }
         });
-      } catch (e) {}
+      } catch (e) { }
     }
     resetUploader(false);
     statusEl.textContent = 'Selección cancelada';
@@ -300,6 +235,11 @@ btn.addEventListener('click', async () => {
     statusEl.style.color = '#ff5555';
     return;
   }
+  if (selectedFiles.some(file => file.size === 0)) {
+    statusEl.textContent = '✖ No se pueden subir archivos vacíos';
+    statusEl.style.color = '#ff5555';
+    return;
+  }
   if (rememberBox.checked) localStorage.setItem('uploadToken', token);
 
   isUploading = true;
@@ -320,12 +260,19 @@ btn.addEventListener('click', async () => {
     if (!overwriteInput.checked) {
       const check = await checkExistence(file);
       if (check && check.exists) {
-        skipped++;
-        completedBatchBytes += file.size;
-        bar.value = Math.round((completedBatchBytes / totalBatchSize) * 100);
-        statusEl.textContent = `Omitido (ya existe): ${file.name}. Continuando...`;
+        overwritePromptActive = true;
+        overwriteBox.style.display = 'block';
+        overwriteMsg.textContent = `⚠️ “${file.name}” ya existe en el servidor.`;
+        overwriteInput.checked = false;
+        btn.disabled = true;
+        btn.className = '';
+        btn.textContent = 'Elige si deseas sobrescribir';
+        isUploading = false;
+        cancelBtn.className = '';
+        cancelBtn.textContent = 'Cancelar';
+        statusEl.textContent = 'Confirma la sobrescritura para continuar, o cancela la selección.';
         statusEl.style.color = '#f5c066';
-        continue;
+        return;
       }
     }
 
@@ -394,6 +341,4 @@ btn.addEventListener('click', async () => {
   statusEl.style.color = '#44ff88';
   resetUploader(true);
 });
-</script>
-</body>
-</html>
+

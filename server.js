@@ -6,7 +6,11 @@ const fs = require('fs');
 const app = express();
 const PORT = process.env.PORT || 5000;
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
-const UPLOAD_TOKEN = process.env.UPLOAD_TOKEN || 'cambia-esta-clave';
+app.use(express.static(path.join(__dirname, 'public')));
+const UPLOAD_TOKEN = process.env.UPLOAD_TOKEN;
+if (!UPLOAD_TOKEN || UPLOAD_TOKEN === 'cambia-esta-clave') {
+  throw new Error('Configura una clave segura en la variable de entorno UPLOAD_TOKEN antes de iniciar el servidor');
+}
 
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
@@ -23,7 +27,7 @@ function sanitizeFilename(original) {
 }
 
 function checkToken(req, res, next) {
-  const token = req.header('x-upload-token') || req.query.token;
+  const token = req.header('x-upload-token');
   if (token !== UPLOAD_TOKEN) {
     return res.status(403).json({ error: 'Clave inválida' });
   }
@@ -61,9 +65,16 @@ const upload = multer({
 
 const CHUNK_DIR = path.join(UPLOAD_DIR, '.chunks');
 if (!fs.existsSync(CHUNK_DIR)) fs.mkdirSync(CHUNK_DIR, { recursive: true });
+const MAX_CHUNK_SIZE = 10 * 1024 * 1024;
+const MAX_CHUNKS = Math.ceil((20 * 1024 * 1024 * 1024) / MAX_CHUNK_SIZE);
+const mergingUploads = new Set();
 
 async function mergeChunks(chunkDir, totalChunks, destinationPath) {
   const destStream = fs.createWriteStream(destinationPath);
+  const destinationFinished = new Promise((resolve, reject) => {
+    destStream.once('finish', resolve);
+    destStream.once('error', reject);
+  });
   for (let i = 0; i < totalChunks; i++) {
     const chunkPath = path.join(chunkDir, `chunk_${i}.part`);
     await new Promise((resolve, reject) => {
@@ -74,18 +85,8 @@ async function mergeChunks(chunkDir, totalChunks, destinationPath) {
     });
   }
   destStream.end();
-  await new Promise((resolve, reject) => {
-    destStream.on('finish', resolve);
-    destStream.on('error', reject);
-  });
+  await destinationFinished;
 }
-
-// Los archivos de la interfaz viven en la raíz del proyecto. Exponerlos con
-// rutas explícitas evita publicar por accidente el código del servidor,
-// dependencias o los archivos subidos.
-app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
-app.get('/manifest.json', (req, res) => res.sendFile(path.join(__dirname, 'manifest.json')));
-app.get('/icons/icon-192.png', (req, res) => res.sendFile(path.join(__dirname, 'icon-192.png')));
 
 // Endpoint para comprobar si un archivo final ya existe antes de subirlo
 app.get('/check-file', checkToken, (req, res) => {
@@ -143,16 +144,27 @@ app.get('/upload-status', checkToken, (req, res) => {
 // Endpoint para recibir fragmentos individuales de forma reanudable (chunks)
 app.post('/upload-chunk', checkToken, (req, res) => {
   const uploadId = req.header('x-upload-id');
-  const chunkIndex = parseInt(req.header('x-chunk-index'), 10);
-  const totalChunks = parseInt(req.header('x-total-chunks'), 10);
+  const rawChunkIndex = req.header('x-chunk-index');
+  const rawTotalChunks = req.header('x-total-chunks');
+  const chunkIndex = Number(rawChunkIndex);
+  const totalChunks = Number(rawTotalChunks);
   const rawFilename = req.header('x-filename');
   const allowOverwrite = req.header('x-overwrite') === 'true' || req.query.overwrite === 'true';
 
-  if (!uploadId || isNaN(chunkIndex) || isNaN(totalChunks) || !rawFilename) {
+  if (!uploadId || uploadId.length > 128 || !/^[0-9]+$/.test(rawChunkIndex || '') ||
+      !/^[0-9]+$/.test(rawTotalChunks || '') || !Number.isSafeInteger(chunkIndex) ||
+      !Number.isSafeInteger(totalChunks) || !rawFilename || totalChunks < 1 ||
+      totalChunks > MAX_CHUNKS || chunkIndex < 0 || chunkIndex >= totalChunks) {
     return res.status(400).json({ error: 'Parámetros de fragmento incompletos o inválidos' });
   }
 
-  const filename = sanitizeFilename(decodeURIComponent(rawFilename));
+  let decodedFilename;
+  try {
+    decodedFilename = decodeURIComponent(rawFilename);
+  } catch {
+    return res.status(400).json({ error: 'Nombre de archivo inválido' });
+  }
+  const filename = sanitizeFilename(decodedFilename);
   const ext = path.extname(filename).toLowerCase();
   if (!ALLOWED_EXT.includes(ext)) {
     return res.status(400).json({ error: 'Tipo de archivo no permitido' });
@@ -164,18 +176,45 @@ app.post('/upload-chunk', checkToken, (req, res) => {
   }
 
   const safeUploadId = uploadId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (!safeUploadId) return res.status(400).json({ error: 'uploadId inválido' });
   const chunkDir = path.join(CHUNK_DIR, safeUploadId);
   if (!fs.existsSync(chunkDir)) {
     fs.mkdirSync(chunkDir, { recursive: true });
   }
 
   const chunkPath = path.join(chunkDir, `chunk_${chunkIndex}.part`);
-  const writeStream = fs.createWriteStream(chunkPath);
-
+  const tempPath = `${chunkPath}.${process.pid}.${Date.now()}.tmp`;
+  const writeStream = fs.createWriteStream(tempPath, { flags: 'wx' });
+  let receivedBytes = 0;
+  let requestFailed = false;
+  req.on('data', chunk => {
+    receivedBytes += chunk.length;
+    if (receivedBytes > MAX_CHUNK_SIZE && !requestFailed) {
+      requestFailed = true;
+      res.status(413).json({ error: 'El fragmento excede el tamaño máximo de 10 MB' });
+      req.unpipe(writeStream);
+      writeStream.destroy();
+      fs.rm(tempPath, { force: true }, () => {});
+    }
+  });
+  req.on('aborted', () => {
+    requestFailed = true;
+    writeStream.destroy();
+    fs.rm(tempPath, { force: true }, () => {});
+  });
   req.pipe(writeStream);
 
   writeStream.on('finish', async () => {
+    if (requestFailed || !req.complete) {
+      fs.rm(tempPath, { force: true }, () => {});
+      return;
+    }
     try {
+      if (receivedBytes === 0) {
+        fs.rm(tempPath, { force: true }, () => {});
+        return res.status(400).json({ error: 'El fragmento está vacío' });
+      }
+      await fs.promises.rename(tempPath, chunkPath);
       // Comprobar si ya se recibieron todos los fragmentos
       let allPresent = true;
       for (let i = 0; i < totalChunks; i++) {
@@ -186,9 +225,21 @@ app.post('/upload-chunk', checkToken, (req, res) => {
         }
       }
 
-      if (allPresent) {
-        await mergeChunks(chunkDir, totalChunks, finalPath);
-        fs.rmSync(chunkDir, { recursive: true, force: true });
+      if (allPresent && !mergingUploads.has(safeUploadId)) {
+        mergingUploads.add(safeUploadId);
+        try {
+          const assembledPath = path.join(chunkDir, 'assembled.tmp');
+          await mergeChunks(chunkDir, totalChunks, assembledPath);
+          if (allowOverwrite) {
+            await fs.promises.rename(assembledPath, finalPath);
+          } else {
+            await fs.promises.link(assembledPath, finalPath);
+            await fs.promises.unlink(assembledPath);
+          }
+          fs.rmSync(chunkDir, { recursive: true, force: true });
+        } finally {
+          mergingUploads.delete(safeUploadId);
+        }
         return res.json({
           message: 'Subido y ensamblado correctamente',
           filename,
@@ -208,6 +259,8 @@ app.post('/upload-chunk', checkToken, (req, res) => {
   });
 
   writeStream.on('error', (err) => {
+    fs.rm(tempPath, { force: true }, () => {});
+    if (res.headersSent) return;
     console.error('Error al guardar fragmento:', err);
     res.status(500).json({ error: 'Error al escribir fragmento en el servidor' });
   });

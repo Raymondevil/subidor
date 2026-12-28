@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#4f8cff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <title>Subir fotos y videos</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <div class="card">
+    <h1>Subir fotos y videos al servidor</h1>
+    <label>Clave de acceso</label>
+    <input type="password" id="token" placeholder="Clave">
+    <label class="checkbox-row remember">
+      <input type="checkbox" id="remember" style="width:auto"> Recordar en este teléfono
+    </label>
+    <div id="drop">📁 Toca para elegir fotos o videos</div>
+    <input type="file" id="file" accept="image/*,video/*,.heic,.heif" multiple style="display:none">
+
+    <div id="overwrite-box" class="overwrite-box">
+      <span id="overwrite-msg">⚠️ Este archivo ya existe en el servidor.</span>
+      <label class="checkbox-row" style="margin-top:0.4rem; color:#ffd982; cursor:pointer;">
+        <input type="checkbox" id="overwrite" style="width:auto"> Reemplazar / sobrescribir los archivos que ya existan
+      </label>
+    </div>
+
+    <div class="actions">
+      <button id="btn" disabled>Subir</button>
+      <button id="cancel-btn" style="display:none;">Cancelar</button>
+    </div>
+    <progress id="bar" value="0" max="100" style="display:none"></progress>
+    <div id="status"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+
+</html>
